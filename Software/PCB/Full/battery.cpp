@@ -18,6 +18,7 @@ void battery::begin(int capacity){
 
     Serial.println("Connected to BQ27441!");
     lipo.setCapacity(capacity);
+    lipo.setTerminateVoltage(4200);
     
 }
 

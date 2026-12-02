@@ -1,31 +1,30 @@
 
-#include "battery.h"
 
-battery battery;
+// ----  WATCH INPUTS  ----
 
-
-#define TFT_CS        PA4
-#define TFT_DC        PB4
-#define TFT_RST       PB3
-#define TFT_BLK       PA6
 #define WAKE_INPUT    PA0   //Wake Button Input
 #define SET_INPUT     PA8   //Set Button Input
-
 #define DEBUG_INPUT   PA12 //Debug enter / exit input
-bool isInDebug = false;
-int debugIndex = 0;
+
+
+// ----  WATCH TIMING SETTINGS  ----
 
 int ticksAwakeAfterWoken = 20; //Number of ticks the watch stays on for after awoken by the user
 
+//Time (in increments of 10ms) between each uptick in current number
+int setMode_increaseTimeCooldown = 10;
+
+//Time (in increments of 10ms) between each index (hour to minute to exiting set mode)
+int setMode_switchSetIndexCooldown = 25;
+
+
+// ----  HIDDEN VARS  ----
+bool initFailed = false;
 bool awake = false; //Tracks if screen is currently awake
 bool setMode = false; //Tracks if watch is currently in SET mode (for setting time)
 bool initialized = false; //Tracks if screen initialized properly
-
-int color_steps = 0x3C5B;
-int color_temperature = 0xFEA9;
-int color_heartrate = 0xF8A2;
-int color_battery = 0x7687;
-int color_time = 0xFFFF;
+bool isInDebug = false;
+int debugIndex = 0;
 
 //Other Watch control variables
 byte dispCounter = 0;
@@ -35,25 +34,33 @@ byte setIndex = 0;
 byte currentSetHour = 0;
 byte currentsetMinutes = 0;
 
-//Time (in increments of 10ms) between each uptick in current number
-int setMode_increaseTimeCooldown = 10;
 
-//Time (in increments of 10ms) between each index (hour to minute to exiting set mode)
-int setMode_switchSetIndexCooldown = 25;
+// ----  GUI GRAPHICS  ----
 
-int cycle = 0;
-int curSteps = 0;
-int curTemp = 0;
-int curHeartRate = 0;
-int curBat = 0;
+//Display & Graphics Library
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7735.h>
+#include <SPI.h>
+#define TFT_CS        PA4
+#define TFT_DC        PB4
+#define TFT_RST       PB3
+#define TFT_BLK       PA6
+Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);   // hardware SPI for faster refresh speeds
 
-bool initFailed = false;
+//Icon Colors
+int color_steps = 0x3C5B;
+int color_temperature = 0xFEA9;
+int color_heartrate = 0xF8A2;
+int color_battery = 0x7687;
+int color_time = 0xFFFF;
 
+//Icons - Main
 static const unsigned char PROGMEM image_heart[] = {0x3c,0xf0,0x3c,0xf0,0xff,0xfc,0xff,0xfc,0xff,0xfc,0xff,0xfc,0xff,0xfc,0xff,0xfc,0x3f,0xf0,0x3f,0xf0,0x0f,0xc0,0x0f,0xc0,0x03,0x00,0x03,0x00};
 static const unsigned char PROGMEM image_degrees[] = {0x30,0x30,0xcc,0xcc,0x30,0x30};
 static const unsigned char PROGMEM image_battery[] = {0xff,0xf0,0x80,0x10,0xbf,0xdc,0xbf,0xdc,0xbf,0xdc,0xbf,0xdc,0x80,0x10,0xff,0xf0};
 static const unsigned char PROGMEM image_footstep[] = {0x30,0x30,0xcc,0xcc,0xcc,0xcc,0x30,0x30,0xcc,0xcc,0x30,0x30};
 
+//Icons - Sensor
 static const unsigned char PROGMEM image_sensorIcon_MCP_thermometerLiquid[] = {0x40,0x40,0xe0,0xe0};
 static const unsigned char PROGMEM image_sensorIcon_RV_clockHands[] = {0x20,0x40,0x80,0x40};
 static const unsigned char PROGMEM image_sensorIcon_MAX_heart[] = {0x63,0x00,0xf7,0x80,0xff,0x80,0xff,0x80,0x7f,0x00,0x3e,0x00,0x1c,0x00,0x08,0x00};
@@ -63,27 +70,43 @@ static const unsigned char PROGMEM image_sensorIcon_TFT_dispBlueSquiggle[] = {0x
 static const unsigned char PROGMEM image_sensorIcon_LIS_footprint[] = {0x40,0xa0,0xa0,0x40,0xa0,0x40};
 static const unsigned char PROGMEM image_sensorIcon_MCP_thermometer[] = {0x20,0x50,0x58,0x50,0x58,0x50,0x88,0x88,0x70};
 
+//Icons - Check and X
 static const unsigned char PROGMEM image_checkmark[] = {0x10,0xa0,0x40};
 static const unsigned char PROGMEM image_checkmark_backing[] = {0x7e,0xff,0xfb,0xd7,0xef,0xff,0x7e};
-
 static const unsigned char PROGMEM image_x[] = {0xa0,0x40,0xa0};
 static const unsigned char PROGMEM image_x_backing[] = {0x7c,0xfe,0xd6,0xee,0xd6,0xfe,0x7c};
 
+//GUI Hidden Vars
+int lastDrawnData_heartRate = -1;
+int lastDrawnData_steps = -1;
+int lastDrawnData_temperature = -1;
+int lastDrawnData_battery = -1;
+int lastHour = -1;
+int lastMinute = -1;
+String lastAMPM = "-1";
+String lastDots = "-1";
+
+
+// ----  SENSOR STUFF  ----
+int cycle = 0;
+int curSteps = 0;
+int curTemp = 0;
+int curHeartRate = 0;
+int curBat = 0;
+
 #include <Wire.h> //Custom i2c pinout library
 
+//Fuel Gauge
+#include "battery.h"
+battery battery;
 
-#include <Adafruit_GFX.h>
-#include <Adafruit_ST7735.h>
-#include <SPI.h>
-Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);   // hardware SPI for faster refresh speeds
-
-
-
+//Pedometer
 #include <LIS2DUXS12Sensor.h>
 LIS2DUXS12Sensor LIS2DUXS12(&Wire);
 uint16_t step_count = 0;
 char report[256];
 
+//Heartrate
 #include <MAX3010x.h>
 #include "filters.h"
 MAX30101 sensor;
@@ -98,20 +121,31 @@ const bool kEnableAveraging = true;
 const int kAveragingSamples = 50;
 const int kSampleThreshold = 5;
 
+// Filter Instances
+HighPassFilter high_pass_filter(kHighPassCutoff, kSamplingFrequency);
+LowPassFilter low_pass_filter(kLowPassCutoff, kSamplingFrequency);
+Differentiator differentiator(kSamplingFrequency);
+MovingAverageFilter<kAveragingSamples> averager;
+
+// Timestamp of the last heartbeat
+long last_heartbeat = 0;
+
+// Timestamp for finger detection
+long finger_timestamp = 0;
+bool finger_detected = false;
+
+// Last diff to detect zero crossing
+float last_diff = NAN;
+bool crossed = false;
+long crossed_time = 0;
+
+//Real-time Clock
 #include <RV-3028-C7.h>
 RV3028 rtc;
 
+//Temperature Sensor
 #include "Adafruit_MCP9808.h"
 Adafruit_MCP9808 tempsensor = Adafruit_MCP9808();
-
-int lastDrawnData_heartRate = -1;
-int lastDrawnData_steps = -1;
-int lastDrawnData_temperature = -1;
-int lastDrawnData_battery = -1;
-int lastHour = -1;
-int lastMinute = -1;
-String lastAMPM = "-1";
-String lastDots = "-1";
 
 void drawData_heartRate(){
   bool redraw = false;
@@ -185,10 +219,10 @@ void drawData_temperature(){
     }
 
     
-tft.setTextColor(color_temperature);
-tft.setCursor(3, 63);
-tft.setTextSize(2);
-tft.print(curTemp);
+  tft.setTextColor(color_temperature);
+  tft.setCursor(3, 63);
+  tft.setTextSize(2);
+  tft.print(curTemp);
     
     lastDrawnData_temperature = curTemp;
   }
@@ -228,12 +262,207 @@ void drawData_battery(){
   }
 }
 
+void drawDebug_fuelGauge(void) {
+    tft.fillScreen(0x0);
+    tft.fillRect(3, 3, 62, 20, 0xFE00);
+    tft.setTextColor(0x0, 0xFE00);
+    tft.setTextSize(2);
+    tft.setTextWrap(false);
+    tft.setCursor(5, 5);
+    tft.print("Debug");
+    tft.setTextColor(0xFFFF);
+    tft.setTextSize(1);
+    tft.setCursor(69, 4);
+    tft.print("BQ27441");
+    tft.setCursor(69, 15);
+    tft.print("Fuel Gauge IC");
+    tft.setCursor(11, 31);
+    tft.print("SoC    :");
+    tft.setTextColor(0xF206);
+    tft.setCursor(60, 31);
+    tft.print(battery.getCharge());
+    tft.setTextColor(0xFFFF);
+    tft.setCursor(11, 41);
+    tft.print("isEna  :");
+    tft.setTextColor(0xF206);
+    tft.setCursor(60, 41);
+    tft.print(battery.indicator.getEna());
+}
+
+void DisplayTimeAndData(int x, int y, int size, bool showDots, bool updateDisplay = true, bool showData = true){
+
+  tft.setTextColor(0xFFFF);
+  tft.setTextSize(4);
+  tft.setTextWrap(false);
+
+  int hoursUsed = 0;
+  int minutesUsed = 0;
+
+  if (setMode){
+    hoursUsed = currentSetHour;
+    minutesUsed = currentsetMinutes;
+  }
+  else{
+    hoursUsed = rtc.getHours();
+    minutesUsed = rtc.getMinutes();
+  }
+
+  bool dualDigitHour = false;
+
+  if (hoursUsed > 12){
+    //Check if double digit hour, if so, move cursor X to the left some more
+    if (hoursUsed-12>9){
+      dualDigitHour = true;
+      tft.setCursor(22, 26);
+    }
+    else{
+      tft.setCursor(34, 26);
+    }
+  }
+  else{
+    if (hoursUsed > 9){
+      dualDigitHour = true;
+      tft.setCursor(22, 26);
+    }
+    else{
+      tft.setCursor(34, 26);
+    }
+  }
+
+  bool am = false;
+  if (hoursUsed > 12){
+    //PM
+  }
+  else{
+    //AM
+    am = true;
+  }
+    
+  
+  if (lastMinute == minutesUsed && lastHour == hoursUsed){
+    //No need to update
+    if (showDots){
+      if (lastDots != "dots"){
+        if (dualDigitHour){
+          tft.print("  :");
+        }
+        else{
+          tft.print(" :");
+        }
+        lastDots = "dots";
+      }
+    }
+    else{
+      if (lastDots != "space"){
+          if (dualDigitHour){
+            tft.fillRect(77, 33, 6, 14, 0x0);
+          }
+          else{
+            tft.fillRect(65, 33, 6, 14, 0x0);
+          }
+        lastDots = "space";
+      }
+    }
+  }
+  else{
+    tft.fillRect(21, 25, 118, 30, 0x0);
+    if (hoursUsed > 12){
+      //PM
+      tft.print(hoursUsed-12, DEC);
+    }
+    else{
+      //AM
+      am = true;
+      tft.print(hoursUsed, DEC);
+    }
+    if (showDots){
+      tft.print(":");
+      lastDots = "dots";
+    }
+    else{
+      if (hoursUsed > 9){
+        tft.fillRect(77, 33, 6, 14, 0x0);
+      }
+      else{
+        tft.fillRect(65, 33, 6, 14, 0x0);
+      }
+      tft.print(" ");
+      lastDots = "space";
+    }
+        
+    if (minutesUsed < 10){
+      tft.print("0");
+      tft.println(minutesUsed, DEC);
+    }
+    else{
+      tft.println(minutesUsed, DEC);
+    }
+  }
+  
+  
+
+
+  
+  tft.setTextSize(2);
+  tft.setTextColor(0x0); //Make AM PM text black; hiding it for now
+
+  if (am){
+    if (lastAMPM != "am"){
+      tft.fillRect(67, 57, 26, 16, 0x0);
+      tft.setCursor(69, 55);
+      tft.print("am");
+      lastAMPM = "am";
+    }
+  }
+  else{
+    if (lastAMPM != "pm"){
+      tft.fillRect(67, 57, 26, 16, 0x0);
+      tft.setCursor(69, 55);
+      tft.print("pm");
+      lastAMPM = "pm";
+    }
+  }
+
+  lastHour = hoursUsed;
+  lastMinute = minutesUsed;
+
+  if (!showData){
+    if (!updateDisplay) { return; }
+    return;
+  }
+
+  drawData_heartRate();
+  drawData_steps();
+  drawData_temperature();
+  drawData_battery();
+
+  if (!updateDisplay) { return; }
+}
+
+#include "STM32LowPower.h"
+
+void OnAwaken(){
+
+}
+
+void OnSleep(){
+  digitalWrite(TFT_BLK, LOW);
+  battery.indicator.ena(false);
+  LowPower.deepSleep();
+}
+
 void setup() {
   Serial.begin(115200);
+
 
   pinMode(WAKE_INPUT, INPUT_PULLUP);
   pinMode(SET_INPUT, INPUT_PULLUP);
   pinMode(DEBUG_INPUT, INPUT_PULLUP);
+
+  LowPower.begin();
+  LowPower.attachInterruptWakeup(WAKE_INPUT, OnAwaken, FALLING, SLEEP_MODE);
+  LowPower.attachInterruptWakeup(SET_INPUT, OnAwaken, FALLING, SLEEP_MODE);
+  LowPower.attachInterruptWakeup(DEBUG_INPUT, OnAwaken, FALLING, SLEEP_MODE);
   
   tft.enableDisplay(true);
   
@@ -388,180 +617,7 @@ void setup() {
   Serial.println("Watch Ready!");
   delay(3000);
   tft.fillScreen(0x0);
-}
-
-// Filter Instances
-HighPassFilter high_pass_filter(kHighPassCutoff, kSamplingFrequency);
-LowPassFilter low_pass_filter(kLowPassCutoff, kSamplingFrequency);
-Differentiator differentiator(kSamplingFrequency);
-MovingAverageFilter<kAveragingSamples> averager;
-
-// Timestamp of the last heartbeat
-long last_heartbeat = 0;
-
-// Timestamp for finger detection
-long finger_timestamp = 0;
-bool finger_detected = false;
-
-// Last diff to detect zero crossing
-float last_diff = NAN;
-bool crossed = false;
-long crossed_time = 0;
-
-
-
-
-
-
-
-void DisplayTimeAndData(int x, int y, int size, bool showDots, bool updateDisplay = true, bool showData = true){
-
-  tft.setTextColor(0xFFFF);
-  tft.setTextSize(4);
-  tft.setTextWrap(false);
-
-  int hoursUsed = 0;
-  int minutesUsed = 0;
-
-  if (setMode){
-    hoursUsed = currentSetHour;
-    minutesUsed = currentsetMinutes;
-  }
-  else{
-    hoursUsed = rtc.getHours();
-    minutesUsed = rtc.getMinutes();
-  }
-
-  bool dualDigitHour = false;
-
-  if (hoursUsed > 12){
-    //Check if double digit hour, if so, move cursor X to the left some more
-    if (hoursUsed-12>9){
-      dualDigitHour = true;
-      tft.setCursor(22, 26);
-    }
-    else{
-      tft.setCursor(34, 26);
-    }
-  }
-  else{
-    if (hoursUsed > 9){
-      dualDigitHour = true;
-      tft.setCursor(22, 26);
-    }
-    else{
-      tft.setCursor(34, 26);
-    }
-  }
-
-  bool am = false;
-  if (hoursUsed > 12){
-    //PM
-  }
-  else{
-    //AM
-    am = true;
-  }
-    
-  
-  if (lastMinute == minutesUsed && lastHour == hoursUsed){
-    //No need to update
-    if (showDots){
-      if (lastDots != "dots"){
-        if (dualDigitHour){
-          tft.print("  :");
-        }
-        else{
-          tft.print(" :");
-        }
-        lastDots = "dots";
-      }
-    }
-    else{
-      if (lastDots != "space"){
-          if (dualDigitHour){
-            tft.fillRect(77, 33, 6, 14, 0x0);
-          }
-          else{
-            tft.fillRect(65, 33, 6, 14, 0x0);
-          }
-        lastDots = "space";
-      }
-    }
-  }
-  else{
-    tft.fillRect(21, 25, 118, 30, 0x0);
-    if (hoursUsed > 12){
-      //PM
-      tft.print(hoursUsed-12, DEC);
-    }
-    else{
-      //AM
-      am = true;
-      tft.print(hoursUsed, DEC);
-    }
-    if (showDots){
-      tft.print(":");
-      lastDots = "dots";
-    }
-    else{
-      if (hoursUsed > 9){
-        tft.fillRect(77, 33, 6, 14, 0x0);
-      }
-      else{
-        tft.fillRect(65, 33, 6, 14, 0x0);
-      }
-      tft.print(" ");
-      lastDots = "space";
-    }
-        
-    if (minutesUsed < 10){
-      tft.print("0");
-      tft.println(minutesUsed, DEC);
-    }
-    else{
-      tft.println(minutesUsed, DEC);
-    }
-  }
-  
-  
-
-
-  
-  tft.setTextSize(2);
-  tft.setTextColor(0x0); //Make AM PM text black; hiding it for now
-
-  if (am){
-    if (lastAMPM != "am"){
-      tft.fillRect(67, 57, 26, 16, 0x0);
-      tft.setCursor(69, 55);
-      tft.print("am");
-      lastAMPM = "am";
-    }
-  }
-  else{
-    if (lastAMPM != "pm"){
-      tft.fillRect(67, 57, 26, 16, 0x0);
-      tft.setCursor(69, 55);
-      tft.print("pm");
-      lastAMPM = "pm";
-    }
-  }
-
-  lastHour = hoursUsed;
-  lastMinute = minutesUsed;
-
-  if (!showData){
-    if (!updateDisplay) { return; }
-    return;
-  }
-
-  drawData_heartRate();
-  drawData_steps();
-  drawData_temperature();
-  drawData_battery();
-
-  if (!updateDisplay) { return; }
+  OnSleep();
 }
 
 void loop() {
@@ -655,7 +711,8 @@ void loop() {
       tft.enableDisplay(false);
       digitalWrite(TFT_BLK, LOW);
       tft.fillScreen(0x0);
-      delay(500);
+      delay(500);    
+      OnSleep();
       return;
     }
     else if (!isInDebug) {
@@ -671,25 +728,21 @@ void loop() {
 
     if (isInDebug){
       if (debugIndex == 0){
-tft.fillScreen(0x0);
-tft.setTextColor(0xFFFF);
-tft.setTextWrap(false);
-tft.setCursor(69, 37);
-tft.print("index 1");
+        drawDebug_fuelGauge();
       }
       else if (debugIndex == 1){
-tft.fillScreen(0x0);
-tft.setTextColor(0xFFFF);
-tft.setTextWrap(false);
-tft.setCursor(69, 37);
-tft.print("index 2");
+        tft.fillScreen(0x0);
+        tft.setTextColor(0xFFFF);
+        tft.setTextWrap(false);
+        tft.setCursor(69, 37);
+        tft.print("index 2");
       }
       else if (debugIndex == 2){
-tft.fillScreen(0x0);
-tft.setTextColor(0xFFFF);
-tft.setTextWrap(false);
-tft.setCursor(69, 37);
-tft.print("index 3");
+        tft.fillScreen(0x0);
+        tft.setTextColor(0xFFFF);
+        tft.setTextWrap(false);
+        tft.setCursor(69, 37);
+        tft.print("index 3");
       }
     }
 
@@ -824,6 +877,7 @@ tft.print("index 3");
     lastMinute = -1;
     lastAMPM = "-1";
     lastDots = "-1";
+    OnSleep();
     return;
   }
   else if (awake){
